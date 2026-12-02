@@ -34,7 +34,7 @@ import {
   videoPlatformsFromPreferences,
   type SchedulePreferences,
 } from "@/lib/schedule-preferences-pure";
-import { COVER_IMAGE_MAX_BYTES } from "@/lib/youtube-thumbnail-pure";
+import { CoverPicker, type CoverImage } from "./CoverPicker";
 import {
   Upload,
   Zap,
@@ -542,153 +542,9 @@ function InfoTooltip({ text, label = "More information" }: { text: string; label
 
 // ─── Upload Card ──────────────────────────────────────────────────────────────
 
-type CoverImage = { path: string; previewUrl: string };
-
-/**
- * The video's cover (#505): a frame (pause the preview <video> and take its
- * position — no separate scrubber to keep in sync) and/or an uploaded image.
- * TikTok can only use a frame, so the copy says which platform uses what.
- */
-function CoverFramePicker({
-  videoRef,
-  valueMs,
-  onChange,
-  image,
-  onImageChange,
-}: {
-  videoRef: React.RefObject<HTMLVideoElement | null>;
-  valueMs: number | null;
-  onChange: (ms: number | null) => void;
-  image: CoverImage | null;
-  onImageChange: (image: CoverImage | null) => void;
-}) {
-  const { status } = useCurrentUser();
-  const { openSignInModal } = useAuthModal();
-  const fileRef = useRef<HTMLInputElement>(null);
-  const [uploading, setUploading] = useState(false);
-  const [imageError, setImageError] = useState<string | null>(null);
-
-  const handleImage = async (file: File | undefined) => {
-    if (!file) return;
-    setImageError(null);
-    if (!["image/jpeg", "image/png"].includes(file.type)) {
-      setImageError("Use a JPEG or PNG image.");
-      return;
-    }
-    if (file.size > COVER_IMAGE_MAX_BYTES) {
-      setImageError("Cover image must be 2MB or smaller.");
-      return;
-    }
-    setUploading(true);
-    try {
-      const { storagePath } = await signAndUploadFile(file, "image");
-      if (image) URL.revokeObjectURL(image.previewUrl);
-      onImageChange({ path: storagePath, previewUrl: URL.createObjectURL(file) });
-    } catch (err) {
-      setImageError(err instanceof Error ? err.message : "Upload failed.");
-    } finally {
-      setUploading(false);
-    }
-  };
-
-  const frameLabel = valueMs === null ? null : fmtDuration(valueMs / 1000);
-  const hint = image
-    ? `YouTube and Instagram use your image. TikTok can't use an uploaded image, so it uses ${
-        frameLabel ? `the frame at ${frameLabel}` : "its first frame"
-      }.`
-    : frameLabel
-      ? "TikTok, Instagram and YouTube use this frame as the cover."
-      : "Pause the video on a frame and tap \u201cUse current frame\u201d, or upload an image. Otherwise each platform picks its own.";
-
-  const btn =
-    "cursor-pointer rounded-radius-xl border border-white/10 px-2.5 py-1 text-xs text-text-secondary transition-colors hover:border-white/20 hover:text-N900 disabled:cursor-not-allowed disabled:opacity-50";
-
-  return (
-    <div className="space-y-2 rounded-lg border border-white/10 bg-white/5 px-3 py-2.5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-xs font-medium text-text-secondary">
-          Cover:{" "}
-          {frameLabel === null && !image ? (
-            <span className="text-text-disabled">Auto</span>
-          ) : frameLabel !== null ? (
-            <button
-              type="button"
-              onClick={() => {
-                if (videoRef.current && valueMs !== null) videoRef.current.currentTime = valueMs / 1000;
-              }}
-              className="cursor-pointer text-N900 underline-offset-2 hover:underline"
-              title="Show this frame"
-            >
-              frame {frameLabel}
-            </button>
-          ) : (
-            <span className="text-N900">image</span>
-          )}
-        </span>
-        <div className="flex flex-wrap gap-1.5">
-          <button
-            type="button"
-            onClick={() => {
-              const t = videoRef.current?.currentTime;
-              if (t !== undefined && Number.isFinite(t)) onChange(Math.max(0, Math.round(t * 1000)));
-            }}
-            className={btn}
-          >
-            Use current frame
-          </button>
-          <button
-            type="button"
-            disabled={uploading}
-            onClick={() => {
-              if (status !== "authenticated") {
-                openSignInModal();
-                return;
-              }
-              fileRef.current?.click();
-            }}
-            className={btn}
-          >
-            {uploading ? "Uploading…" : image ? "Change image" : "Upload image"}
-          </button>
-          {(valueMs !== null || image) && (
-            <button
-              type="button"
-              onClick={() => {
-                onChange(null);
-                if (image) URL.revokeObjectURL(image.previewUrl);
-                onImageChange(null);
-              }}
-              className="cursor-pointer rounded-radius-xl px-2 py-1 text-xs text-text-disabled transition-colors hover:text-N900"
-            >
-              Reset
-            </button>
-          )}
-        </div>
-      </div>
-      {image && (
-        // Local object URL of the picked file — nothing for next/image to optimize.
-        // eslint-disable-next-line @next/next/no-img-element
-        <img
-          src={image.previewUrl}
-          alt="Cover image"
-          className="h-24 w-auto rounded-md border border-white/10 object-contain"
-        />
-      )}
-      <input
-        ref={fileRef}
-        type="file"
-        accept="image/jpeg,image/png"
-        className="hidden"
-        aria-label="Cover image file"
-        onChange={(e) => {
-          void handleImage(e.target.files?.[0]);
-          e.target.value = "";
-        }}
-      />
-      {imageError && <p className="text-[11px] text-error">{imageError}</p>}
-      <p className="text-[11px] text-text-disabled">{hint}</p>
-    </div>
-  );
+// Cover uploads go through the same signed direct-upload path as other media.
+async function uploadCoverImage(file: File): Promise<string> {
+  return (await signAndUploadFile(file, "image")).storagePath;
 }
 
 interface UploadCardProps {
@@ -724,6 +580,8 @@ interface UploadCardProps {
   onCoverChange?: (ms: number | null) => void;
   coverImage?: CoverImage | null;
   onCoverImageChange?: (image: CoverImage | null) => void;
+  /** Platforms selected on this post, for the cover's per-platform previews. */
+  coverPlatforms?: VideoItem["platforms"];
 }
 
 function UploadCard({
@@ -745,11 +603,11 @@ function UploadCard({
   onCoverChange,
   coverImage = null,
   onCoverImageChange,
+  coverPlatforms = [],
 }: UploadCardProps) {
   const { status } = useCurrentUser();
   const { openSignInModal } = useAuthModal();
   const [isDragging, setIsDragging] = useState(false);
-  const previewVideoRef = useRef<HTMLVideoElement>(null);
   const [tab, setTab] = useState<"upload" | "assets">("upload");
   // My Assets picker filter (#500) — maps straight onto CreationsHistory's
   // server-side mediaType param, so paging stays correct.
@@ -1290,7 +1148,6 @@ function UploadCard({
               }`}
             >
               <video
-                ref={previewVideoRef}
                 src={previewUrl}
                 controls
                 onLoadedMetadata={handleLoadedMetadata}
@@ -1303,12 +1160,15 @@ function UploadCard({
               </p>
             )}
             {onCoverChange && onCoverImageChange && (
-              <CoverFramePicker
-                videoRef={previewVideoRef}
+              <CoverPicker
+                videoSrc={previewUrl}
+                format={format}
+                platforms={coverPlatforms}
                 valueMs={coverTimestampMs}
                 onChange={onCoverChange}
                 image={coverImage}
                 onImageChange={onCoverImageChange}
+                uploadImage={uploadCoverImage}
               />
             )}
           </div>
@@ -3337,7 +3197,6 @@ function BulkVideoCard({
   const { status } = useCurrentUser();
   const { openSignInModal } = useAuthModal();
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
-  const previewVideoRef = useRef<HTMLVideoElement>(null);
   const today = new Date().toISOString().split("T")[0];
   const ai = useCaptionAI();
   const [uploadingForCaption, setUploadingForCaption] = useState(false);
@@ -3539,7 +3398,6 @@ function BulkVideoCard({
           ) : previewUrl ? (
             <div className={`w-full overflow-hidden rounded-lg border border-white/10 bg-N0 ${frameClass}`}>
               <video
-                ref={previewVideoRef}
                 src={previewUrl}
                 controls
                 onLoadedMetadata={handleLoadedMetadata}
@@ -3553,8 +3411,11 @@ function BulkVideoCard({
           )}
 
           {item.contentType === "video" && previewUrl && (
-            <CoverFramePicker
-              videoRef={previewVideoRef}
+            <CoverPicker
+              videoSrc={previewUrl}
+              format={item.format}
+              platforms={item.platforms}
+              uploadImage={uploadCoverImage}
               valueMs={item.coverTimestampMs}
               onChange={(ms) => onUpdate({ coverTimestampMs: ms })}
               image={
@@ -4954,6 +4815,7 @@ export default function SchedulerDashboardPage() {
                     ? { path: item0.coverImagePath, previewUrl: item0.coverImagePreviewUrl }
                     : null
                 }
+                coverPlatforms={item0.platforms}
                 onCoverImageChange={(img) =>
                   updateItem(item0Id, {
                     coverImagePath: img?.path ?? null,
