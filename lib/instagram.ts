@@ -300,6 +300,10 @@ export interface CreateMediaContainerParams {
    * documented example request, a child container carries no caption at
    * all; only the parent CAROUSEL container does (see createCarouselContainer). */
   isCarouselItem?: boolean;
+  /** REELS only: cover frame in ms (Meta's thumb_offset; default 0 = first frame). #505 */
+  thumbOffsetMs?: number | null;
+  /** REELS only: public JPEG URL for the cover (Meta's cover_url; overrides thumb_offset). #505 */
+  coverUrl?: string | null;
 }
 
 interface RawInstagramApiError {
@@ -334,6 +338,8 @@ export async function createMediaContainer(
     body.image_url = params.mediaUrl;
   } else {
     body.video_url = params.mediaUrl;
+    if (typeof params.thumbOffsetMs === "number") body.thumb_offset = String(params.thumbOffsetMs);
+    if (params.coverUrl) body.cover_url = params.coverUrl;
   }
 
   const res = await fetch(url, {

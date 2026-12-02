@@ -328,6 +328,8 @@ export interface TikTokPublishParams {
    * the photo endpoint puts this at the top level instead, see initPhotoPost.
    */
   isAigc: boolean;
+  /** Cover frame in ms (post_info.video_cover_timestamp_ms, #505); unset = first frame. */
+  coverTimestampMs?: number | null;
 }
 
 interface RawInitResponse {
@@ -362,6 +364,7 @@ async function initDirectPost(params: {
   disableDuet: boolean;
   disableStitch: boolean;
   isAigc: boolean;
+  coverTimestampMs?: number | null;
 }): Promise<{ publishId: string; uploadUrl: string }> {
   assertDisclosurePrivacyCompatible(params.privacyLevel, params.brandContentToggle);
 
@@ -381,6 +384,10 @@ async function initDirectPost(params: {
         disable_duet: params.disableDuet,
         disable_stitch: params.disableStitch,
         is_aigc: params.isAigc,
+        // Omitted when unset: TikTok then uses the first frame (today's behavior).
+        ...(typeof params.coverTimestampMs === "number"
+          ? { video_cover_timestamp_ms: params.coverTimestampMs }
+          : {}),
       },
       source_info: {
         source: "FILE_UPLOAD",
@@ -473,6 +480,7 @@ export async function publishToTikTok(params: TikTokPublishParams): Promise<stri
     disableDuet: params.disableDuet,
     disableStitch: params.disableStitch,
     isAigc: params.isAigc,
+    coverTimestampMs: params.coverTimestampMs,
   });
 
   await uploadVideoChunks(uploadUrl, video, chunkSize, totalChunkCount);

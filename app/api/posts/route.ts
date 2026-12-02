@@ -12,6 +12,9 @@ import {
 } from "@/lib/storage-signed-url";
 import { INSTAGRAM_CAROUSEL_MAX_ITEMS } from "@/lib/instagram-publish-pure";
 
+// Longest video either platform accepts (Instagram Reels: 15 min).
+const MAX_COVER_TIMESTAMP_MS = 15 * 60 * 1000;
+
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -82,6 +85,8 @@ export async function POST(req: NextRequest) {
       tiktok_disable_stitch,
       tiktok_auto_add_music,
       youtube_privacy_status,
+      cover_timestamp_ms,
+      cover_image_path,
     } = body as {
       video_url?: string;
       storage_path?: string;
@@ -102,6 +107,8 @@ export async function POST(req: NextRequest) {
       tiktok_disable_stitch?: boolean;
       tiktok_auto_add_music?: boolean;
       youtube_privacy_status?: string;
+      cover_timestamp_ms?: number | null;
+      cover_image_path?: string | null;
     };
 
     // photo_urls (a TikTok photo-post carousel, or an Instagram single-image
@@ -360,6 +367,40 @@ export async function POST(req: NextRequest) {
       // behavior for anyone whose client hasn't sent an explicit choice.
       insertRow.tiktok_auto_add_music = hasPhotoUrls ? Boolean(tiktok_auto_add_music ?? true) : null;
       if (ownedPhotoUrls) insertRow.photo_urls = ownedPhotoUrls;
+    }
+    // Chosen cover frame (#505): milliseconds into the video, used by TikTok
+    // (video_cover_timestamp_ms), Instagram Reels (thumb_offset) and, cut to
+    // an image, the YouTube thumbnail. Video posts only; anything that isn't a
+    // sane whole number is dropped (the platform then picks its own cover,
+    // today's behavior) rather than failing.
+    if (
+      !hasPhotoUrls &&
+      typeof cover_timestamp_ms === "number" &&
+      Number.isInteger(cover_timestamp_ms) &&
+      cover_timestamp_ms >= 0 &&
+      cover_timestamp_ms <= MAX_COVER_TIMESTAMP_MS
+    ) {
+      insertRow.cover_timestamp_ms = cover_timestamp_ms;
+    }
+    // Uploaded cover image (#505): YouTube thumbnail + Instagram Reels cover.
+    // TikTok's API has no image cover, so it's never stored on a TikTok row.
+    if ((platform === "youtube" || platform === "instagram") && !hasPhotoUrls && cover_image_path) {
+      if (!userId) {
+        return NextResponse.json({ error: "Not authenticated." }, { status: 401 });
+      }
+      const classified = classifyPublishPhotoRef(cover_image_path, userId);
+      if (!classified.ok) {
+        return NextResponse.json(
+          { error: classified.reason === "unowned" ? "Forbidden" : "Invalid cover image path." },
+          { status: classified.reason === "unowned" ? 403 : 400 },
+        );
+      }
+      try {
+        await assertPathOwnedByUser(classified.path, userId);
+      } catch {
+        return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+      }
+      insertRow.cover_image_path = classified.path;
     }
     // Instagram has no privacy-level/disclosure-toggle equivalent — just the
     // shared photo_urls column (validated above against INSTAGRAM_CAROUSEL_MAX_ITEMS).

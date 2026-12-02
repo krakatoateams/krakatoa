@@ -34,6 +34,7 @@ import {
   videoPlatformsFromPreferences,
   type SchedulePreferences,
 } from "@/lib/schedule-preferences-pure";
+import { COVER_IMAGE_MAX_BYTES } from "@/lib/youtube-thumbnail-pure";
 import {
   Upload,
   Zap,
@@ -179,6 +180,14 @@ interface VideoItem {
   // disabling the YouTube checkbox outright while contentType is "photo".
   contentType: "video" | "photo";
   photoUrls: string[];
+  // Chosen cover (#505), per video so never remembered. coverTimestampMs is
+  // ms into the video (TikTok video_cover_timestamp_ms, Instagram
+  // thumb_offset, YouTube thumbnail frame); coverImagePath is an uploaded
+  // image (YouTube + Instagram only — TikTok's API has no image cover).
+  // null = let each platform pick. The preview URL is a local object URL.
+  coverTimestampMs: number | null;
+  coverImagePath: string | null;
+  coverImagePreviewUrl: string | null;
 }
 
 /**
@@ -234,6 +243,9 @@ function makeDraft(date: string, time: string = nextScheduleSlot().time): VideoI
     platformResults: {},
     contentType: "video",
     photoUrls: [],
+    coverTimestampMs: null,
+    coverImagePath: null,
+    coverImagePreviewUrl: null,
   };
 }
 
@@ -530,6 +542,155 @@ function InfoTooltip({ text, label = "More information" }: { text: string; label
 
 // ─── Upload Card ──────────────────────────────────────────────────────────────
 
+type CoverImage = { path: string; previewUrl: string };
+
+/**
+ * The video's cover (#505): a frame (pause the preview <video> and take its
+ * position — no separate scrubber to keep in sync) and/or an uploaded image.
+ * TikTok can only use a frame, so the copy says which platform uses what.
+ */
+function CoverFramePicker({
+  videoRef,
+  valueMs,
+  onChange,
+  image,
+  onImageChange,
+}: {
+  videoRef: React.RefObject<HTMLVideoElement | null>;
+  valueMs: number | null;
+  onChange: (ms: number | null) => void;
+  image: CoverImage | null;
+  onImageChange: (image: CoverImage | null) => void;
+}) {
+  const { status } = useCurrentUser();
+  const { openSignInModal } = useAuthModal();
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [uploading, setUploading] = useState(false);
+  const [imageError, setImageError] = useState<string | null>(null);
+
+  const handleImage = async (file: File | undefined) => {
+    if (!file) return;
+    setImageError(null);
+    if (!["image/jpeg", "image/png"].includes(file.type)) {
+      setImageError("Use a JPEG or PNG image.");
+      return;
+    }
+    if (file.size > COVER_IMAGE_MAX_BYTES) {
+      setImageError("Cover image must be 2MB or smaller.");
+      return;
+    }
+    setUploading(true);
+    try {
+      const { storagePath } = await signAndUploadFile(file, "image");
+      if (image) URL.revokeObjectURL(image.previewUrl);
+      onImageChange({ path: storagePath, previewUrl: URL.createObjectURL(file) });
+    } catch (err) {
+      setImageError(err instanceof Error ? err.message : "Upload failed.");
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const frameLabel = valueMs === null ? null : fmtDuration(valueMs / 1000);
+  const hint = image
+    ? `YouTube and Instagram use your image. TikTok can't use an uploaded image, so it uses ${
+        frameLabel ? `the frame at ${frameLabel}` : "its first frame"
+      }.`
+    : frameLabel
+      ? "TikTok, Instagram and YouTube use this frame as the cover."
+      : "Pause the video on a frame and tap \u201cUse current frame\u201d, or upload an image. Otherwise each platform picks its own.";
+
+  const btn =
+    "cursor-pointer rounded-radius-xl border border-white/10 px-2.5 py-1 text-xs text-text-secondary transition-colors hover:border-white/20 hover:text-N900 disabled:cursor-not-allowed disabled:opacity-50";
+
+  return (
+    <div className="space-y-2 rounded-lg border border-white/10 bg-white/5 px-3 py-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs font-medium text-text-secondary">
+          Cover:{" "}
+          {frameLabel === null && !image ? (
+            <span className="text-text-disabled">Auto</span>
+          ) : frameLabel !== null ? (
+            <button
+              type="button"
+              onClick={() => {
+                if (videoRef.current && valueMs !== null) videoRef.current.currentTime = valueMs / 1000;
+              }}
+              className="cursor-pointer text-N900 underline-offset-2 hover:underline"
+              title="Show this frame"
+            >
+              frame {frameLabel}
+            </button>
+          ) : (
+            <span className="text-N900">image</span>
+          )}
+        </span>
+        <div className="flex flex-wrap gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              const t = videoRef.current?.currentTime;
+              if (t !== undefined && Number.isFinite(t)) onChange(Math.max(0, Math.round(t * 1000)));
+            }}
+            className={btn}
+          >
+            Use current frame
+          </button>
+          <button
+            type="button"
+            disabled={uploading}
+            onClick={() => {
+              if (status !== "authenticated") {
+                openSignInModal();
+                return;
+              }
+              fileRef.current?.click();
+            }}
+            className={btn}
+          >
+            {uploading ? "Uploading…" : image ? "Change image" : "Upload image"}
+          </button>
+          {(valueMs !== null || image) && (
+            <button
+              type="button"
+              onClick={() => {
+                onChange(null);
+                if (image) URL.revokeObjectURL(image.previewUrl);
+                onImageChange(null);
+              }}
+              className="cursor-pointer rounded-radius-xl px-2 py-1 text-xs text-text-disabled transition-colors hover:text-N900"
+            >
+              Reset
+            </button>
+          )}
+        </div>
+      </div>
+      {image && (
+        // Local object URL of the picked file — nothing for next/image to optimize.
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={image.previewUrl}
+          alt="Cover image"
+          className="h-24 w-auto rounded-md border border-white/10 object-contain"
+        />
+      )}
+      <input
+        ref={fileRef}
+        type="file"
+        accept="image/jpeg,image/png"
+        className="hidden"
+        aria-label="Cover image file"
+        onChange={(e) => {
+          void handleImage(e.target.files?.[0]);
+          e.target.value = "";
+        }}
+      />
+      {imageError && <p className="text-[11px] text-error">{imageError}</p>}
+      <p className="text-[11px] text-text-disabled">{hint}</p>
+    </div>
+  );
+}
+
 interface UploadCardProps {
   file: File | null;
   videoUrl: string | null;
@@ -557,6 +718,12 @@ interface UploadCardProps {
   // optional/undefined for the same reason as onPhotoUrlsChange above
   // (bulk mode's own "add more videos" UploadCard never sets it).
   onSplitCarousel?: () => void;
+  // Cover frame (#505). Optional: bulk mode's "add more videos" card has no
+  // single video to pick a cover for, so it leaves these unset.
+  coverTimestampMs?: number | null;
+  onCoverChange?: (ms: number | null) => void;
+  coverImage?: CoverImage | null;
+  onCoverImageChange?: (image: CoverImage | null) => void;
 }
 
 function UploadCard({
@@ -574,10 +741,15 @@ function UploadCard({
   photoUrls = [],
   onPhotoUrlsChange,
   onSplitCarousel,
+  coverTimestampMs = null,
+  onCoverChange,
+  coverImage = null,
+  onCoverImageChange,
 }: UploadCardProps) {
   const { status } = useCurrentUser();
   const { openSignInModal } = useAuthModal();
   const [isDragging, setIsDragging] = useState(false);
+  const previewVideoRef = useRef<HTMLVideoElement>(null);
   const [tab, setTab] = useState<"upload" | "assets">("upload");
   // My Assets picker filter (#500) — maps straight onto CreationsHistory's
   // server-side mediaType param, so paging stays correct.
@@ -1118,6 +1290,7 @@ function UploadCard({
               }`}
             >
               <video
+                ref={previewVideoRef}
                 src={previewUrl}
                 controls
                 onLoadedMetadata={handleLoadedMetadata}
@@ -1128,6 +1301,15 @@ function UploadCard({
               <p className="text-center text-xs text-text-disabled">
                 Duration: {fmtDuration(duration)}
               </p>
+            )}
+            {onCoverChange && onCoverImageChange && (
+              <CoverFramePicker
+                videoRef={previewVideoRef}
+                valueMs={coverTimestampMs}
+                onChange={onCoverChange}
+                image={coverImage}
+                onImageChange={onCoverImageChange}
+              />
             )}
           </div>
         )}
@@ -2179,6 +2361,8 @@ interface ScheduleCardProps {
   platforms: VideoItem["platforms"];
   platformResults: VideoItem["platformResults"];
   youtubePrivacyStatus: VideoItem["youtubePrivacyStatus"];
+  coverTimestampMs: number | null;
+  coverImagePath: string | null;
   tiktokPrivacyLevel: string | null;
   tiktokBrandOrganicToggle: boolean;
   tiktokBrandContentToggle: boolean;
@@ -2226,6 +2410,8 @@ function ScheduleCard({
   platforms,
   platformResults,
   youtubePrivacyStatus,
+  coverTimestampMs,
+  coverImagePath,
   tiktokPrivacyLevel,
   tiktokBrandOrganicToggle,
   tiktokBrandContentToggle,
@@ -2407,6 +2593,10 @@ function ScheduleCard({
               scheduled_time,
               platform: p,
               ...(p === "youtube" ? { format, youtube_privacy_status: youtubePrivacyStatus } : {}),
+              ...(!isPhoto && coverTimestampMs !== null ? { cover_timestamp_ms: coverTimestampMs } : {}),
+              ...(!isPhoto && (p === "youtube" || p === "instagram") && coverImagePath
+                ? { cover_image_path: coverImagePath }
+                : {}),
               ...(p === "tiktok"
                 ? {
                     tiktok_privacy_level: tiktokPrivacyLevel,
@@ -3147,6 +3337,7 @@ function BulkVideoCard({
   const { status } = useCurrentUser();
   const { openSignInModal } = useAuthModal();
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const previewVideoRef = useRef<HTMLVideoElement>(null);
   const today = new Date().toISOString().split("T")[0];
   const ai = useCaptionAI();
   const [uploadingForCaption, setUploadingForCaption] = useState(false);
@@ -3348,6 +3539,7 @@ function BulkVideoCard({
           ) : previewUrl ? (
             <div className={`w-full overflow-hidden rounded-lg border border-white/10 bg-N0 ${frameClass}`}>
               <video
+                ref={previewVideoRef}
                 src={previewUrl}
                 controls
                 onLoadedMetadata={handleLoadedMetadata}
@@ -3358,6 +3550,22 @@ function BulkVideoCard({
             <div className={`flex w-full items-center justify-center rounded-lg border border-white/10 bg-white/5 ${frameClass}`}>
               <FileVideo className="h-6 w-6 text-text-disabled" />
             </div>
+          )}
+
+          {item.contentType === "video" && previewUrl && (
+            <CoverFramePicker
+              videoRef={previewVideoRef}
+              valueMs={item.coverTimestampMs}
+              onChange={(ms) => onUpdate({ coverTimestampMs: ms })}
+              image={
+                item.coverImagePath && item.coverImagePreviewUrl
+                  ? { path: item.coverImagePath, previewUrl: item.coverImagePreviewUrl }
+                  : null
+              }
+              onImageChange={(img) =>
+                onUpdate({ coverImagePath: img?.path ?? null, coverImagePreviewUrl: img?.previewUrl ?? null })
+              }
+            />
           )}
 
           {/* Format — YouTube-only concept (Short vs regular Video + #Shorts tag) */}
@@ -4341,6 +4549,9 @@ export default function SchedulerDashboardPage() {
         aspect: null,
         format: "short",
         formatTouched: false,
+        coverTimestampMs: null,
+        coverImagePath: null,
+        coverImagePreviewUrl: null,
         scheduleStatus: "idle",
         scheduleError: null,
         // Photo posts are TikTok-only — defensively override even if the
@@ -4605,6 +4816,10 @@ export default function SchedulerDashboardPage() {
               scheduled_time,
               platform: p,
               ...(p === "youtube" ? { format: it.format, youtube_privacy_status: it.youtubePrivacyStatus } : {}),
+              ...(!isPhoto && it.coverTimestampMs !== null ? { cover_timestamp_ms: it.coverTimestampMs } : {}),
+              ...(!isPhoto && (p === "youtube" || p === "instagram") && it.coverImagePath
+                ? { cover_image_path: it.coverImagePath }
+                : {}),
               ...(p === "tiktok"
                 ? {
                     tiktok_privacy_level: it.tiktokPrivacyLevel,
@@ -4732,6 +4947,19 @@ export default function SchedulerDashboardPage() {
                 photoUrls={item0.photoUrls}
                 onPhotoUrlsChange={handleItem0PhotoUrls}
                 onSplitCarousel={() => handleSplitCarousel(item0Id)}
+                coverTimestampMs={item0.coverTimestampMs}
+                onCoverChange={(ms) => updateItem(item0Id, { coverTimestampMs: ms })}
+                coverImage={
+                  item0.coverImagePath && item0.coverImagePreviewUrl
+                    ? { path: item0.coverImagePath, previewUrl: item0.coverImagePreviewUrl }
+                    : null
+                }
+                onCoverImageChange={(img) =>
+                  updateItem(item0Id, {
+                    coverImagePath: img?.path ?? null,
+                    coverImagePreviewUrl: img?.previewUrl ?? null,
+                  })
+                }
               />
               <DescriptionCard
                 caption={item0.caption}
@@ -4768,6 +4996,8 @@ export default function SchedulerDashboardPage() {
                 platforms={item0.platforms}
                 platformResults={item0.platformResults}
                 youtubePrivacyStatus={item0.youtubePrivacyStatus}
+                coverTimestampMs={item0.coverTimestampMs}
+                coverImagePath={item0.coverImagePath}
                 tiktokPrivacyLevel={item0.tiktokPrivacyLevel}
                 tiktokBrandOrganicToggle={item0.tiktokBrandOrganicToggle}
                 tiktokBrandContentToggle={item0.tiktokBrandContentToggle}

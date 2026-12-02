@@ -218,3 +218,57 @@ export async function revokeYouTubeGrant(token: string): Promise<void> {
   );
   await auth.revokeToken(token);
 }
+
+function youtubeForRefreshToken(refreshToken: string) {
+  const auth = new google.auth.OAuth2(
+    process.env.GOOGLE_CLIENT_ID!,
+    process.env.GOOGLE_CLIENT_SECRET!,
+  );
+  // Same as uploadToYouTube: refresh-token only, so a fresh access token is
+  // always fetched rather than trusting a stored (likely expired) one.
+  auth.setCredentials({ refresh_token: refreshToken, expiry_date: 1 });
+  return google.youtube({ version: "v3", auth });
+}
+
+/**
+ * processingDetails.processingStatus ("processing" | "succeeded" | …) for a
+ * video on the connected channel, or null when it can't be read — videos.list
+ * needs youtube.readonly, which older grants may lack. Callers then fall back
+ * to waiting a fixed time (lib/youtube-thumbnail-pure.ts). Never throws.
+ */
+export async function getYouTubeProcessingStatus(
+  refreshToken: string,
+  videoId: string,
+): Promise<string | null> {
+  try {
+    const { data } = await youtubeForRefreshToken(refreshToken).videos.list({
+      part: ["processingDetails"],
+      id: [videoId],
+    });
+    return data.items?.[0]?.processingDetails?.processingStatus ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Sets a custom thumbnail (#505). Works with the youtube.upload scope; YouTube
+ * answers 403 when the channel isn't allowed custom thumbnails. Throws the
+ * Gaxios error (with response.status) so callers can classify it.
+ */
+export async function setYouTubeThumbnail(params: {
+  refreshToken: string;
+  videoId: string;
+  image: Buffer;
+  mimeType: "image/jpeg" | "image/png";
+}): Promise<void> {
+  await youtubeForRefreshToken(params.refreshToken).thumbnails.set({
+    videoId: params.videoId,
+    media: { mimeType: params.mimeType, body: Readable.from(params.image) },
+  });
+}
+
+/** Gaxios HTTP status of a failed YouTube call, for callers outside this module. */
+export function youtubeErrorStatus(err: unknown): number | undefined {
+  return googleApiStatus(err);
+}
