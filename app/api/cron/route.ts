@@ -40,6 +40,7 @@ import {
 } from "@/lib/cron-publish-pure";
 import { cronAuthorizationFailure } from "@/lib/cron-auth";
 import { backfillTikTokShareUrls } from "@/lib/tiktok-share-url-backfill";
+import { applyPendingYouTubeThumbnails } from "@/lib/youtube-thumbnail-backfill";
 
 // Stay within the hosting plan's serverless cap so one run can't time out mid-batch.
 export const maxDuration = 60;
@@ -195,8 +196,17 @@ export async function GET(req: NextRequest) {
 
   if (posts.length === 0) {
     // Idle ticks only, so a due publish always gets the full time budget.
+    // The two backfills run on different minutes (:x0 vs :x5), never together.
     const shareUrlsBackfilled = await backfillTikTokShareUrls(nowMs);
-    return NextResponse.json({ processed: 0, published: 0, failed: 0, skipped: 0, shareUrlsBackfilled });
+    const youtubeThumbnailsSet = await applyPendingYouTubeThumbnails(nowMs);
+    return NextResponse.json({
+      processed: 0,
+      published: 0,
+      failed: 0,
+      skipped: 0,
+      shareUrlsBackfilled,
+      youtubeThumbnailsSet,
+    });
   }
 
   let published = 0;
@@ -403,6 +413,7 @@ export async function GET(req: NextRequest) {
                   disableDuet: !!post.tiktok_disable_duet,
                   disableStitch: !!post.tiktok_disable_stitch,
                   isAigc,
+                  coverTimestampMs: post.cover_timestamp_ms ?? null,
                 });
           } catch (publishErr) {
             // spam_risk_too_many_posts (daily cap) gets its own bounded
@@ -743,6 +754,20 @@ export async function GET(req: NextRequest) {
             mediaUrl = publishVideoUrl!;
           }
 
+          // Uploaded cover (#505), best-effort: a missing or unreadable image
+          // must not fail the post — Instagram then uses the frame / its own.
+          let coverUrl: string | null = null;
+          if (mediaType === "REELS" && post.cover_image_path) {
+            try {
+              coverUrl = await signOwnedStoragePathForPublish(
+                await ensureInstagramCompatibleImage(post.cover_image_path),
+                post.user_id,
+              );
+            } catch (coverErr) {
+              console.warn(`[cron] Post ${post.id} — Instagram cover image skipped:`, cronErrorLogSafe(coverErr));
+            }
+          }
+
           console.log(`[cron] Creating Instagram ${mediaType} container for post ${post.id}`);
           const created = await createMediaContainer({
             igUserId,
@@ -750,6 +775,9 @@ export async function GET(req: NextRequest) {
             mediaType,
             mediaUrl,
             caption: post.description ?? "",
+            thumbOffsetMs: mediaType === "REELS" ? post.cover_timestamp_ms ?? null : null,
+            // An uploaded cover wins over the frame (Meta ignores thumb_offset then).
+            coverUrl,
           });
           containerId = created.containerId;
 
@@ -866,12 +894,19 @@ export async function GET(req: NextRequest) {
       console.log(`[cron] ✓ Post ${post.id} published → YouTube ID: ${youtubeId}`);
 
       // ── Mark published and store YouTube video ID ───────────────────────────
+      // A chosen cover (#505) becomes the thumbnail once YouTube finishes
+      // processing — applied later by lib/youtube-thumbnail-backfill.ts.
+      const wantsThumbnail = !!post.cover_image_path || typeof post.cover_timestamp_ms === "number";
+      // A frame cover is cut from the source video later, so keep the source
+      // until that job settles (it runs the cleanup itself).
+      const keepSourceForThumbnail = !post.cover_image_path && typeof post.cover_timestamp_ms === "number";
       if (
         await markPublishedIfClaimHeld(post.id, now, {
           youtube_video_id: youtubeId,
+          ...(wantsThumbnail ? { youtube_thumbnail_status: "pending" } : {}),
         })
       ) {
-        await cleanupPostVideo(post.id, post.video_url, post.asset_id);
+        if (!keepSourceForThumbnail) await cleanupPostVideo(post.id, post.video_url, post.asset_id);
         await cleanupPostPhotos(post.id, post.photo_urls);
         published++;
       }

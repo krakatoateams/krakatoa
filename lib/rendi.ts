@@ -237,3 +237,23 @@ export async function extractAudioMp3(
   );
   return getRendiOutputUrl(result, "out_a");
 }
+
+/**
+ * Cut one frame of a video to a hosted JPEG (#505: the YouTube thumbnail for
+ * a cover picked as a frame). `seconds` comes from coverFrameSeconds(), a
+ * plain decimal string, never user text.
+ */
+export async function extractFrameJpeg(
+  videoUrl: string,
+  seconds: string,
+  options: RunRendiOptions = {},
+): Promise<string> {
+  if (!/^\d+(\.\d+)?$/.test(seconds)) throw new Error("Invalid frame time.");
+  const result = await runRendiCommand(
+    `-ss ${seconds} -i {{in_video}} -frames:v 1 -q:v 2 {{out_img}}`,
+    { in_video: videoUrl },
+    { out_img: "cover.jpg" },
+    options,
+  );
+  return getRendiOutputUrl(result, "out_img");
+}
