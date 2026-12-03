@@ -139,6 +139,7 @@
   },
   "overrides": {
     "body-parser": "2.4.0",
+    "cross-spawn": "7.1.2",
     "nanoid": "3.3.18",
     "postcss": "8.5.28",
     "qs": "6.17.1",
