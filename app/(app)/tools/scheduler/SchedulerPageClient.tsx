@@ -582,6 +582,8 @@ interface UploadCardProps {
   onCoverImageChange?: (image: CoverImage | null) => void;
   /** Platforms selected on this post, for the cover's per-platform previews. */
   coverPlatforms?: VideoItem["platforms"];
+  /** TikTok privacy is "Only me": TikTok ignores the chosen cover (#511). */
+  coverTiktokSelfOnly?: boolean;
 }
 
 function UploadCard({
@@ -604,6 +606,7 @@ function UploadCard({
   coverImage = null,
   onCoverImageChange,
   coverPlatforms = [],
+  coverTiktokSelfOnly = false,
 }: UploadCardProps) {
   const { status } = useCurrentUser();
   const { openSignInModal } = useAuthModal();
@@ -1226,6 +1229,7 @@ function UploadCard({
                 videoSrc={previewUrl}
                 format={format}
                 platforms={coverPlatforms}
+                tiktokSelfOnly={coverTiktokSelfOnly}
                 valueMs={coverTimestampMs}
                 onChange={onCoverChange}
                 image={coverImage}
@@ -3479,6 +3483,7 @@ function BulkVideoCard({
               platforms={item.platforms}
               uploadImage={uploadCoverImage}
               compact
+              tiktokSelfOnly={item.tiktokPrivacyLevel === "SELF_ONLY"}
               valueMs={item.coverTimestampMs}
               onChange={(ms) => onUpdate({ coverTimestampMs: ms })}
               image={
@@ -4888,6 +4893,7 @@ export default function SchedulerDashboardPage() {
                     : null
                 }
                 coverPlatforms={item0.platforms}
+                coverTiktokSelfOnly={item0.tiktokPrivacyLevel === "SELF_ONLY"}
                 onCoverImageChange={(img) =>
                   updateItem(item0Id, {
                     coverImagePath: img?.path ?? null,

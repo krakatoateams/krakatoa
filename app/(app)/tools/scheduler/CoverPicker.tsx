@@ -49,6 +49,10 @@ const PLATFORM_LABEL: Record<CoverPlatform, string> = {
 };
 const FILMSTRIP_FRAMES = 8;
 
+/** TikTok keeps the first frame on "Only me" posts whatever cover is sent (#511). */
+const TIKTOK_SELF_ONLY_NOTE =
+  "TikTok only uses your chosen cover on posts others can see. With \u201cOnly me\u201d it shows the first frame.";
+
 // ─── Frame grabbing ─────────────────────────────────────────────────────────
 
 function waitForEvent(v: HTMLVideoElement, event: string, timeoutMs: number): Promise<boolean> {
@@ -267,16 +271,18 @@ function PlatformPreviews({
   frameMs,
   image,
   getFrame,
+  tiktokSelfOnly = false,
 }: {
   platforms: CoverPlatform[];
   format: CoverFormat;
   frameMs: number | null;
   image: CoverImage | null;
   getFrame: GetFrame;
+  tiktokSelfOnly?: boolean;
 }) {
   const list = platforms.length > 0 ? PLATFORM_ORDER.filter((p) => platforms.includes(p)) : PLATFORM_ORDER;
-  const choice = { frameMs, hasImage: image !== null };
-  const tiktokIgnoresImage = image !== null && list.includes("tiktok");
+  const choice = { frameMs, hasImage: image !== null, tiktokSelfOnly };
+  const tiktokIgnoresImage = image !== null && list.includes("tiktok") && !tiktokSelfOnly;
 
   return (
     <div>
@@ -288,7 +294,9 @@ function PlatformPreviews({
           const caption =
             source.kind === "image"
               ? "Your image"
-              : source.auto
+              : source.selfOnly
+                ? "First frame (Only me)"
+                : source.auto
                 ? p === "tiktok" && image
                   ? "Auto (no images)"
                   : "Auto"
@@ -301,7 +309,12 @@ function PlatformPreviews({
                 title={`${PLATFORM_LABEL[p]} · ${shape.where}`}
               >
                 {source.kind === "frame" || !image ? (
-                  <FrameCanvas key={frameMs ?? 0} getFrame={getFrame} ms={source.kind === "frame" ? source.ms : 0} className="h-full w-full" />
+                  <FrameCanvas
+                    key={source.kind === "frame" ? source.ms : 0}
+                    getFrame={getFrame}
+                    ms={source.kind === "frame" ? source.ms : 0}
+                    className="h-full w-full"
+                  />
                 ) : (
                   <CoverImg image={image} />
                 )}
@@ -458,6 +471,7 @@ function CoverEditor({
   uploadImage,
   onSave,
   onClose,
+  tiktokSelfOnly,
 }: {
   initialSource: "frame" | "image";
   videoSrc: string;
@@ -470,6 +484,7 @@ function CoverEditor({
   uploadImage: (file: File) => Promise<string>;
   onSave: (result: { frameMs: number | null; image: CoverImage | null }) => void;
   onClose: () => void;
+  tiktokSelfOnly: boolean;
 }) {
   const [source, setSource] = useState<"frame" | "image">(initialSource === "image" && image ? "image" : "frame");
   const [draftMs, setDraftMs] = useState(valueMs ?? 0);
@@ -661,7 +676,9 @@ function CoverEditor({
               frameMs={source === "frame" || tiktokFrameKept ? previewMs : null}
               image={source === "image" ? draftImage : null}
               getFrame={getFrame}
+              tiktokSelfOnly={tiktokSelfOnly}
             />
+            {tiktokSelfOnly && <p className="text-[11px] text-warning">{TIKTOK_SELF_ONLY_NOTE}</p>}
           </div>
         </div>
         {upload.input}
@@ -733,6 +750,7 @@ export function CoverPicker({
   onImageChange,
   uploadImage,
   compact = false,
+  tiktokSelfOnly = false,
 }: {
   /** The same URL the card's preview <video> plays (object URL or signed URL). */
   videoSrc: string;
@@ -750,12 +768,17 @@ export function CoverPicker({
    * width; tiles and platform previews live in the editor instead.
    */
   compact?: boolean;
+  /** This post's TikTok privacy is "Only me" (TikTok then ignores the cover). */
+  tiktokSelfOnly?: boolean;
 }) {
   const { getFrame, durationSec } = useFrameGrabber(videoSrc);
   const [editor, setEditor] = useState<null | "frame" | "image">(null);
   const selection = coverSelection({ frameMs: valueMs, hasImage: image !== null });
   const imageUseful = platforms.length === 0 || platforms.some((p) => p !== "tiktok");
   const shape = format === "short" ? "aspect-[9/16] h-28" : "aspect-video h-20";
+  // Only worth saying once TikTok is targeted and the creator chose something.
+  const tiktokSelfOnlyActive = tiktokSelfOnly && platforms.includes("tiktok");
+  const showSelfOnlyNote = tiktokSelfOnlyActive && selection !== "auto";
 
   const setImage = (next: CoverImage | null) => {
     if (image && image !== next) URL.revokeObjectURL(image.previewUrl);
@@ -875,10 +898,20 @@ export function CoverPicker({
       </div>
       )}
       {upload.error && <p className="text-[11px] text-error">{upload.error}</p>}
+      {showSelfOnlyNote && (
+        <p className={`text-[11px] text-warning ${compact ? "mt-2" : ""}`}>{TIKTOK_SELF_ONLY_NOTE}</p>
+      )}
 
       {!compact && (
         <div className="hidden sm:block">
-          <PlatformPreviews platforms={platforms} format={format} frameMs={valueMs} image={image} getFrame={getFrame} />
+          <PlatformPreviews
+            platforms={platforms}
+            format={format}
+            frameMs={valueMs}
+            image={image}
+            getFrame={getFrame}
+            tiktokSelfOnly={tiktokSelfOnlyActive}
+          />
         </div>
       )}
 
@@ -900,6 +933,7 @@ export function CoverPicker({
             setEditor(null);
           }}
           onClose={() => setEditor(null)}
+          tiktokSelfOnly={tiktokSelfOnlyActive}
         />
       )}
     </div>
