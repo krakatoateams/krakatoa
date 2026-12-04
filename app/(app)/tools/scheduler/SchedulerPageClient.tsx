@@ -3478,6 +3478,7 @@ function BulkVideoCard({
               format={item.format}
               platforms={item.platforms}
               uploadImage={uploadCoverImage}
+              compact
               valueMs={item.coverTimestampMs}
               onChange={(ms) => onUpdate({ coverTimestampMs: ms })}
               image={
@@ -4445,7 +4446,11 @@ export default function SchedulerDashboardPage() {
   // drop (openspec/changes/tiktok-photo-post Decision 6). A bare string is always
   // a video — photo hand-offs pass an object so `mediaType` can say so.
   const handleAssetSelected = useCallback(
-    (source: SchedulableSource) => {
+    // `replaceItemId`: put the asset on that post instead of the default
+    // "fill an empty card, else add a new post" — the single-post card passes
+    // it so picking again (e.g. after "Change") replaces, never silently adds
+    // a second post.
+    (source: SchedulableSource, replaceItemId?: string) => {
       const isPhoto = typeof source !== "string" && source.mediaType === "image";
       const mediaUrl = typeof source === "string" ? source : source.mediaUrl;
       const storagePath =
@@ -4481,6 +4486,11 @@ export default function SchedulerDashboardPage() {
         // reused/new card would otherwise default or already hold YouTube.
         ...(isPhoto ? { platforms: ["tiktok"] as Array<"youtube" | "tiktok"> } : {}),
       };
+
+      if (replaceItemId && items.some((i) => i.id === replaceItemId)) {
+        updateItem(replaceItemId, assetPatch);
+        return;
+      }
 
       const hasHostedMedia = (i: VideoItem) =>
         !!(i.storagePath || i.videoUrl || i.photoUrls.length > 0);
@@ -4864,7 +4874,7 @@ export default function SchedulerDashboardPage() {
                 onFilesAdded={handleFilesAdded}
                 onRemove={handleItem0Remove}
                 onMetaChange={handleItem0Meta}
-                onAssetSelected={handleAssetSelected}
+                onAssetSelected={(item) => handleAssetSelected(item, item0Id)}
                 format={item0.format}
                 contentType={item0.contentType}
                 photoUrls={item0.photoUrls}
