@@ -609,6 +609,14 @@ function UploadCard({
   const { openSignInModal } = useAuthModal();
   const [isDragging, setIsDragging] = useState(false);
   const [tab, setTab] = useState<"upload" | "assets">("upload");
+  // My Assets folds into a one-line summary once a video is picked (#508), so
+  // the preview, cover and caption below are on screen without a long scroll.
+  // Collapsed only while the parent actually holds that pick: a rejected pick
+  // (e.g. WebM) leaves the grid open.
+  const [pickedAsset, setPickedAsset] = useState<CreationHistoryItem | null>(null);
+  const [assetsOpen, setAssetsOpen] = useState(true);
+  const previewRef = useRef<HTMLDivElement>(null);
+  const scrolledForPick = useRef<string | null>(null);
   // My Assets picker filter (#500) — maps straight onto CreationsHistory's
   // server-side mediaType param, so paging stays correct.
   const [assetMediaFilter, setAssetMediaFilter] = useState<"all" | "video" | "image">("all");
@@ -748,6 +756,24 @@ function UploadCard({
   // TikTok photo post: entirely different media source (multi-select photo
   // carousel instead of a single video), so this replaces the whole card body
   // rather than adding a third tab alongside Upload/My Assets.
+  const assetsCollapsed =
+    !assetsOpen &&
+    pickedAsset !== null &&
+    pickedAsset.mediaType === "video" &&
+    (videoUrl === pickedAsset.mediaUrl || (!!storagePath && storagePath === pickedAsset.storagePath?.trim()));
+
+  // After a pick, bring the preview/cover into view once (not on every render).
+  useEffect(() => {
+    if (!assetsCollapsed || !pickedAsset || !previewUrl) return;
+    if (scrolledForPick.current === pickedAsset.id) return;
+    scrolledForPick.current = pickedAsset.id;
+    const el = previewRef.current;
+    if (!el) return;
+    const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    el.focus({ preventScroll: true });
+    el.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "start" });
+  }, [assetsCollapsed, pickedAsset, previewUrl]);
+
   if (contentType === "photo") {
     const togglePhoto = (url: string) => {
       const next = photoUrls.includes(url)
@@ -1012,6 +1038,9 @@ function UploadCard({
                 return;
               }
               setTab("assets");
+              // Clicking My Assets again reopens a folded picker.
+              scrolledForPick.current = null;
+              setAssetsOpen(true);
             }}
             className={`cursor-pointer rounded-radius-xl px-3 py-1.5 text-xs font-medium transition-colors ${
               tab === "assets" ? "bg-bg-static-white text-text-static-black" : "text-text-secondary hover:text-N900"
@@ -1099,6 +1128,31 @@ function UploadCard({
           // item derives contentType from that asset's own kind (see
           // onAssetSelected), same as a raw drop would.
           <>
+            {assetsCollapsed && pickedAsset && (
+              <div className="flex items-center gap-3 rounded-lg border border-success/30 bg-success/5 px-3 py-2.5">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-white/10">
+                  <CheckCircle2 className="h-4 w-4 text-success" aria-hidden />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm font-medium text-N900">{pickedAsset.title || "Selected video"}</p>
+                  <p className="truncate text-xs text-text-disabled">{pickedAsset.toolLabel}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    scrolledForPick.current = null;
+                    setAssetsOpen(true);
+                  }}
+                  aria-expanded={false}
+                  aria-controls="scheduler-asset-picker"
+                  className="shrink-0 cursor-pointer rounded-radius-xl border border-white/10 bg-white/10 px-3 py-1.5 text-xs font-medium text-text-secondary transition-colors hover:border-white/20 hover:text-N900"
+                >
+                  Change
+                </button>
+              </div>
+            )}
+            {/* Kept mounted while folded so the filter and page survive "Change". */}
+            <div id="scheduler-asset-picker" className={assetsCollapsed ? "hidden" : undefined}>
             <div role="group" aria-label="Filter assets" className="mb-4 inline-flex rounded-lg border border-white/10 bg-white/10 p-0.5">
               {(
                 [
@@ -1122,6 +1176,8 @@ function UploadCard({
                 </button>
               ))}
             </div>
+            {/* Height cap (#508): the grid scrolls inside its own area, pager included. */}
+            <div className="max-h-[50vh] overflow-y-auto overscroll-contain pr-1 sm:max-h-[60vh]">
             <CreationsHistory
               title="Your assets"
               description="Pick a generated video or photo to schedule — no re-upload needed."
@@ -1130,10 +1186,16 @@ function UploadCard({
               // Half-width card: the library's 5-column default cut titles to a few letters.
               gridClassName="grid grid-cols-2 sm:grid-cols-3 gap-3"
               selectedUrl={videoUrl ?? undefined}
-              onSelect={(item) => onAssetSelected(item)}
+              onSelect={(item) => {
+                setPickedAsset(item);
+                setAssetsOpen(false);
+                onAssetSelected(item);
+              }}
               showCreateCta
               className="!mt-0 !border-t-0 !pt-0"
             />
+            </div>
+            </div>
           </>
         )}
 
@@ -1141,7 +1203,7 @@ function UploadCard({
             9:16 for a Short, 16:9 for a Video. object-contain letterboxes
             gracefully when the real ratio differs from the frame. */}
         {previewUrl && uploadStatus !== "uploading" && uploadStatus !== "error" && (
-          <div className="mt-4 space-y-2">
+          <div ref={previewRef} tabIndex={-1} className="mt-4 scroll-mt-4 space-y-2 outline-none">
             <div
               className={`mx-auto w-full overflow-hidden rounded-lg border border-white/10 bg-N0 ${
                 format === "short" ? "aspect-[9/16] max-w-[240px]" : "aspect-video"
