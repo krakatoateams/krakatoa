@@ -732,6 +732,7 @@ export function CoverPicker({
   image,
   onImageChange,
   uploadImage,
+  compact = false,
 }: {
   /** The same URL the card's preview <video> plays (object URL or signed URL). */
   videoSrc: string;
@@ -744,6 +745,11 @@ export function CoverPicker({
   onImageChange: (image: CoverImage | null) => void;
   /** Uploads the file and returns its owner-scoped storage path. */
   uploadImage: (file: File) => Promise<string>;
+  /**
+   * Narrow spots (multi-post cards): one cover thumbnail + "Edit cover" at every
+   * width; tiles and platform previews live in the editor instead.
+   */
+  compact?: boolean;
 }) {
   const { getFrame, durationSec } = useFrameGrabber(videoSrc);
   const [editor, setEditor] = useState<null | "frame" | "image">(null);
@@ -766,20 +772,28 @@ export function CoverPicker({
         : "Your image";
 
   return (
-    <div className="space-y-3 rounded-lg border border-white/10 bg-white/5 p-3">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-medium text-text-secondary">Cover</span>
-        <span className="truncate text-[11px] text-text-disabled">{summary}</span>
-      </div>
+    <div className={`rounded-lg border border-white/10 bg-white/5 ${compact ? "p-2.5" : "space-y-3 p-3"}`}>
+      {!compact && (
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs font-medium text-text-secondary">Cover</span>
+          <span className="truncate text-[11px] text-text-disabled">{summary}</span>
+        </div>
+      )}
 
-      {/* Mobile: one cover thumbnail that opens the full-screen editor. */}
-      <div className="flex items-center gap-3 sm:hidden">
+      {/* Mobile (and compact): one cover thumbnail that opens the editor. */}
+      <div className={`flex items-center gap-3 ${compact ? "" : "sm:hidden"}`}>
         <button
           type="button"
           onClick={() => setEditor(selection === "image" ? "image" : "frame")}
           aria-label="Edit cover"
           className={`relative shrink-0 cursor-pointer overflow-hidden rounded-md border border-white/10 ${
-            format === "short" ? "aspect-[9/16] h-32" : "aspect-video h-24"
+            compact
+              ? format === "short"
+                ? "aspect-[9/16] h-20"
+                : "aspect-video h-14"
+              : format === "short"
+                ? "aspect-[9/16] h-32"
+                : "aspect-video h-24"
           }`}
         >
           {image ? (
@@ -787,18 +801,35 @@ export function CoverPicker({
           ) : (
             <FrameCanvas key={valueMs ?? 0} getFrame={getFrame} ms={valueMs ?? 0} className="h-full w-full" />
           )}
-          <span className="absolute inset-x-1 bottom-1 whitespace-nowrap rounded bg-N0/75 py-0.5 text-center text-[10px] font-medium text-N900">
-            Edit cover
-          </span>
+          {!compact && (
+            <span className="absolute inset-x-1 bottom-1 whitespace-nowrap rounded bg-N0/75 py-0.5 text-center text-[10px] font-medium text-N900">
+              Edit cover
+            </span>
+          )}
         </button>
-        <p className="text-[11px] text-text-disabled">
-          {imageUseful
-            ? "Choose a frame from the video or upload an image."
-            : "Choose a frame from the video."}
-        </p>
+        {compact ? (
+          <div className="min-w-0 space-y-1">
+            <p className="text-xs font-medium text-text-secondary">Cover</p>
+            <p className="truncate text-[11px] text-text-disabled">{selection === "auto" ? "Auto" : summary}</p>
+            <button
+              type="button"
+              onClick={() => setEditor(selection === "image" ? "image" : "frame")}
+              className="cursor-pointer rounded-radius-xl border border-white/10 bg-white/10 px-2.5 py-1 text-[11px] font-medium text-text-secondary transition-colors hover:border-white/20 hover:text-N900"
+            >
+              Edit cover
+            </button>
+          </div>
+        ) : (
+          <p className="text-[11px] text-text-disabled">
+            {imageUseful
+              ? "Choose a frame from the video or upload an image."
+              : "Choose a frame from the video."}
+          </p>
+        )}
       </div>
 
       {/* Desktop: YouTube Studio-style tiles. */}
+      {!compact && (
       <div className="hidden flex-wrap gap-3 sm:flex">
         <Tile
           selected={selection === "auto"}
@@ -842,11 +873,14 @@ export function CoverPicker({
           </Tile>
         )}
       </div>
+      )}
       {upload.error && <p className="text-[11px] text-error">{upload.error}</p>}
 
-      <div className="hidden sm:block">
-        <PlatformPreviews platforms={platforms} format={format} frameMs={valueMs} image={image} getFrame={getFrame} />
-      </div>
+      {!compact && (
+        <div className="hidden sm:block">
+          <PlatformPreviews platforms={platforms} format={format} frameMs={valueMs} image={image} getFrame={getFrame} />
+        </div>
+      )}
 
       {upload.input}
       {editor && (

@@ -314,7 +314,10 @@ function MediaUnavailable() {
 /** Library image tile; falls back to MediaUnavailable when the file won't load. */
 function LibraryImage({ src, alt, sizes }: { src: string; alt: string; sizes: string }) {
   const [missing, setMissing] = useState(false);
-  if (missing) return <MediaUnavailable />;
+  // An unsigned bare storage path (signing failed, e.g. storage keys missing)
+  // makes next/image throw during render and takes the whole page down; show
+  // the unavailable tile instead.
+  if (missing || !/^(https?:\/\/|\/|blob:|data:)/.test(src)) return <MediaUnavailable />;
   return <Image src={src} alt={alt} fill className="object-cover" sizes={sizes} onError={() => setMissing(true)} />;
 }
 
