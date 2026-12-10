@@ -21,7 +21,7 @@ import {
 } from "@/lib/tiktok-creator-info-pure";
 import CreationsHistory from "@/components/CreationsHistory";
 import { ConnectionStatusBadge, InstagramIcon } from "@/components/ConnectionStatusBadge";
-import { planDroppedItems, splitCarouselPhotos } from "@/lib/scheduler-carousel-pure";
+import { splitCarouselPhotos } from "@/lib/scheduler-carousel-pure";
 import { getMissingFields, MISSING_FIELD_MESSAGES, type MissingField } from "@/lib/schedule-validation-pure";
 import { isPlatformUsable, platformBadge, soleSelectablePlatform, type Platform } from "@/lib/platform-availability-pure";
 import { INSTAGRAM_CAROUSEL_MAX_ITEMS } from "@/lib/instagram-publish-pure";
@@ -35,6 +35,7 @@ import {
   type SchedulePreferences,
 } from "@/lib/schedule-preferences-pure";
 import { CoverPicker, type CoverImage } from "./CoverPicker";
+import { PostChoiceDialog } from "./PostChoiceDialog";
 import {
   Upload,
   Zap,
@@ -198,6 +199,16 @@ interface VideoItem {
 type SchedulableSource =
   | string
   | (Pick<CreationHistoryItem, "mediaType" | "mediaUrl"> & { storagePath?: string | null });
+
+/** Media waiting for the "separate posts / 1 carousel" answer (#513). */
+type PendingChoice =
+  | { source: "files"; files: Array<{ file: File; contentType: "video" | "photo" }> }
+  | { source: "assets"; assets: CreationHistoryItem[] };
+
+/** A post that already holds media: staged file, hosted video, or photos. */
+function itemHasMedia(i: VideoItem): boolean {
+  return !!(i.file || i.storagePath || i.videoUrl || i.photoUrls.length > 0);
+}
 
 const ACCEPTED_VIDEO_TYPES = ["video/mp4", "video/quicktime", "video/avi", "video/x-msvideo"];
 const ACCEPTED_IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp"];
@@ -560,7 +571,11 @@ interface UploadCardProps {
   // Report measured duration + aspect to the parent (drives format auto-suggest)
   onMetaChange: (meta: { duration: number | null; aspect: { w: number; h: number } | null }) => void;
   // Asset source: report a picked creation (video or photo) to the parent.
+  // Used when the card already holds media: a pick REPLACES it (#508).
   onAssetSelected: (item: CreationHistoryItem) => void;
+  // Multi-pick from My Assets (#513): 1 item is added as a post, 2+ make the
+  // page ask "separate posts / 1 carousel". Unset = single-pick only.
+  onAssetsChosen?: (items: CreationHistoryItem[]) => void;
   // Active publish format — switches the preview frame (9:16 short / 16:9 video)
   format: VideoFormat;
   // TikTok photo posts (openspec/changes/tiktok-photo-post): when "photo",
@@ -596,6 +611,7 @@ function UploadCard({
   onRemove,
   onMetaChange,
   onAssetSelected,
+  onAssetsChosen,
   format,
   contentType = "video",
   photoUrls = [],
@@ -620,6 +636,8 @@ function UploadCard({
   const [assetsOpen, setAssetsOpen] = useState(true);
   const previewRef = useRef<HTMLDivElement>(null);
   const scrolledForPick = useRef<string | null>(null);
+  // Ticked assets waiting for "Add as a post" / "Continue" (#513).
+  const [multiPicked, setMultiPicked] = useState<CreationHistoryItem[]>([]);
   // My Assets picker filter (#500) — maps straight onto CreationsHistory's
   // server-side mediaType param, so paging stays correct.
   const [assetMediaFilter, setAssetMediaFilter] = useState<"all" | "video" | "image">("all");
@@ -759,6 +777,10 @@ function UploadCard({
   // TikTok photo post: entirely different media source (multi-select photo
   // carousel instead of a single video), so this replaces the whole card body
   // rather than adding a third tab alongside Upload/My Assets.
+  // A card that already holds media replaces on pick (Change); an empty card
+  // or the multi-post "add more" card lets you tick several (#513).
+  const multiMode = !!onAssetsChosen && !hasSelectedMedia;
+
   const assetsCollapsed =
     !assetsOpen &&
     pickedAsset !== null &&
@@ -1188,16 +1210,66 @@ function UploadCard({
               mediaType={assetMediaFilter === "all" ? undefined : assetMediaFilter}
               // Half-width card: the library's 5-column default cut titles to a few letters.
               gridClassName="grid grid-cols-2 sm:grid-cols-3 gap-3"
-              selectedUrl={videoUrl ?? undefined}
-              onSelect={(item) => {
-                setPickedAsset(item);
-                setAssetsOpen(false);
-                onAssetSelected(item);
-              }}
+              {...(multiMode
+                ? {
+                    multiSelect: true,
+                    selectedUrls: multiPicked.map((i) => i.mediaUrl),
+                    onSelect: (item: CreationHistoryItem) =>
+                      setMultiPicked((prev) =>
+                        prev.some((p) => p.id === item.id) ? prev.filter((p) => p.id !== item.id) : [...prev, item],
+                      ),
+                  }
+                : {
+                    selectedUrl: videoUrl ?? undefined,
+                    onSelect: (item: CreationHistoryItem) => {
+                      setPickedAsset(item);
+                      setAssetsOpen(false);
+                      onAssetSelected(item);
+                    },
+                  })}
               showCreateCta
               className="!mt-0 !border-t-0 !pt-0"
             />
             </div>
+            {multiMode && (
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-white/10 bg-white/5 px-3 py-2.5">
+                <span className="text-xs text-text-secondary">
+                  {multiPicked.length === 0
+                    ? "Tick one or more videos or photos."
+                    : `${multiPicked.length} selected`}
+                </span>
+                <div className="flex flex-wrap gap-2">
+                  {multiPicked.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setMultiPicked([])}
+                      className="cursor-pointer rounded-radius-xl px-3 py-1.5 text-xs font-medium text-text-secondary transition-colors hover:text-N900"
+                    >
+                      Clear
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={multiPicked.length === 0}
+                    onClick={() => {
+                      if (multiPicked.length === 1) {
+                        setPickedAsset(multiPicked[0]);
+                        setAssetsOpen(false);
+                        onAssetsChosen?.(multiPicked);
+                        setMultiPicked([]);
+                        return;
+                      }
+                      // 2+: the page asks how to post them; keep the ticks so
+                      // cancelling that question loses nothing.
+                      onAssetsChosen?.(multiPicked);
+                    }}
+                    className="cursor-pointer rounded-radius-xl bg-bg-static-white px-3 py-1.5 text-xs font-medium text-text-static-black disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {multiPicked.length <= 1 ? "Add as a post" : "Continue"}
+                  </button>
+                </div>
+              </div>
+            )}
             </div>
           </>
         )}
@@ -3941,6 +4013,7 @@ export default function SchedulerDashboardPage() {
       : draft;
   }, [today]);
   const [toast, setToast] = useState<ToastState | null>(null);
+  const [pendingChoice, setPendingChoice] = useState<PendingChoice | null>(null);
   // Task 5.1: posts state
   const [posts, setPosts] = useState<Post[]>([]);
   const [postsLoading, setPostsLoading] = useState(false);
@@ -4320,32 +4393,12 @@ export default function SchedulerDashboardPage() {
   // accepts a mixed batch of video + image files. Each file becomes exactly
   // one card (no auto-grouping of multiple photos into one carousel) with
   // its own contentType derived from the file's actual MIME type.
-  const handleFilesAdded = useCallback(
-    async (files: File[]) => {
-      const valid: Array<{ file: File; contentType: "video" | "photo" }> = [];
-      for (const f of files) {
-        if (ACCEPTED_VIDEO_TYPES.includes(f.type)) {
-          if (f.size > MAX_FILE_BYTES) {
-            setToast({ type: "error", message: `"${f.name}" skipped — over 50MB.` });
-            continue;
-          }
-          valid.push({ file: f, contentType: "video" });
-        } else if (ACCEPTED_IMAGE_TYPES.includes(f.type)) {
-          if (f.size > MAX_IMAGE_BYTES) {
-            setToast({ type: "error", message: `"${f.name}" skipped — over 10MB.` });
-            continue;
-          }
-          valid.push({ file: f, contentType: "photo" });
-        } else {
-          setToast({ type: "error", message: `"${f.name}" skipped — unsupported file type.` });
-        }
-      }
-      if (valid.length === 0) return;
-
-      // A carousel item has no `.file` (its photos are uploaded immediately,
-      // below) — must count it as "real" too, or a second handleFilesAdded
-      // call would under-count how many item-slots are already used.
-      const existingReal = items.filter((i) => i.file || i.photoUrls.length > 0);
+  // Stages dropped files as posts once the creator has said how (#513).
+  const commitDroppedFiles = useCallback(
+    async (valid: Array<{ file: File; contentType: "video" | "photo" }>, asCarousel: boolean) => {
+      // Posts that already hold media (a staged file, a picked library video,
+      // or photos) are kept; empty drafts are replaced by the new posts.
+      const existingReal = items.filter(itemHasMedia);
       const slots = MAX_VIDEOS - existingReal.length;
       if (slots <= 0) {
         setToast({ type: "error", message: `Max ${MAX_VIDEOS} items reached.` });
@@ -4366,13 +4419,9 @@ export default function SchedulerDashboardPage() {
       // as before.
       const acceptedPhotos = accepted.filter((a) => a.contentType === "photo");
       const acceptedVideos = accepted.filter((a) => a.contentType === "video");
-      // The carousel-vs-separate decision itself is tested in isolation —
-      // see lib/scheduler-carousel-pure.ts's planDroppedItems and
-      // npm run test:scheduler-carousel — rather than re-deriving the same
-      // ">= 2" rule inline here with nothing checking it stays right.
-      const makeCarousel = planDroppedItems(accepted.map((a) => a.contentType)).some(
-        (i) => i.kind === "carousel",
-      );
+      // The creator chose this in PostChoiceDialog (#513); a carousel is only
+      // offered for 2+ photos (lib/post-composition-pure.ts).
+      const makeCarousel = asCarousel && acceptedVideos.length === 0 && acceptedPhotos.length >= 2;
 
       const newItems: VideoItem[] = [];
 
@@ -4444,53 +4493,138 @@ export default function SchedulerDashboardPage() {
     [items, today],
   );
 
+  const handleFilesAdded = useCallback(
+    async (files: File[]) => {
+      const valid: Array<{ file: File; contentType: "video" | "photo" }> = [];
+      for (const f of files) {
+        if (ACCEPTED_VIDEO_TYPES.includes(f.type)) {
+          if (f.size > MAX_FILE_BYTES) {
+            setToast({ type: "error", message: `"${f.name}" skipped — over 50MB.` });
+            continue;
+          }
+          valid.push({ file: f, contentType: "video" });
+        } else if (ACCEPTED_IMAGE_TYPES.includes(f.type)) {
+          if (f.size > MAX_IMAGE_BYTES) {
+            setToast({ type: "error", message: `"${f.name}" skipped — over 10MB.` });
+            continue;
+          }
+          valid.push({ file: f, contentType: "photo" });
+        } else {
+          setToast({ type: "error", message: `"${f.name}" skipped — unsupported file type.` });
+        }
+      }
+      if (valid.length === 0) return;
+      if (MAX_VIDEOS - items.filter(itemHasMedia).length <= 0) {
+        setToast({ type: "error", message: `Max ${MAX_VIDEOS} items reached.` });
+        return;
+      }
+      // 2+ files: ask "separate posts / 1 carousel" instead of deciding (#513).
+      if (valid.length >= 2) {
+        setPendingChoice({ source: "files", files: valid });
+        return;
+      }
+      await commitDroppedFiles(valid, false);
+    },
+    [items, commitDroppedFiles],
+  );
+
   // Pick an existing creation (video OR product photo) as a schedulable item
   // — no /api/upload. Fills the first empty draft in place (keeps single mode
   // single); otherwise appends a new card (auto-spaced like uploads) up to
   // MAX_VIDEOS. mediaType drives the same contentType auto-detection as a raw
   // drop (openspec/changes/tiktok-photo-post Decision 6). A bare string is always
   // a video — photo hand-offs pass an object so `mediaType` can say so.
+  // The VideoItem fields an asset sets on a post, or null (WebM, with a toast).
+  const assetPatchFor = useCallback((source: SchedulableSource): Partial<VideoItem> | null => {
+    const isPhoto = typeof source !== "string" && source.mediaType === "image";
+    const mediaUrl = typeof source === "string" ? source : source.mediaUrl;
+    const storagePath =
+      typeof source === "string"
+        ? isStorageRelativePath(source)
+          ? source
+          : storagePathFromStorageUrl(source)
+        : source.storagePath?.trim() || null;
+    // Scheduling publishes MP4/MOV/AVI only; Editor WebM exports must be re-exported as MP4.
+    if (!isPhoto && /\.webm$/i.test((storagePath ?? mediaUrl).split("?")[0])) {
+      setToast({ type: "error", message: "WebM videos can't be scheduled yet. Export it as MP4 to schedule." });
+      return null;
+    }
+    const photoRef = isPhoto ? storagePath ?? mediaUrl : null;
+    return {
+      videoUrl: isPhoto ? null : mediaUrl,
+      storagePath: isPhoto ? null : storagePath,
+      photoUrls: photoRef ? [photoRef] : [],
+      contentType: isPhoto ? "photo" : "video",
+      uploadStatus: "done",
+      uploadError: null,
+      file: null,
+      duration: null,
+      aspect: null,
+      format: "short",
+      formatTouched: false,
+      coverTimestampMs: null,
+      coverImagePath: null,
+      coverImagePreviewUrl: null,
+      scheduleStatus: "idle",
+      scheduleError: null,
+      // Photo posts are TikTok-only — defensively override even if the
+      // reused/new card would otherwise default or already hold YouTube.
+      ...(isPhoto ? { platforms: ["tiktok"] as Array<"youtube" | "tiktok"> } : {}),
+    };
+  }, []);
+
+  // Several library assets at once (#513): as separate posts, or as one
+  // carousel. Computed in one state update so each new post lands in its own
+  // slot (calling handleAssetSelected per asset would read stale `items`).
+  const addAssetsAsPosts = useCallback(
+    (assets: CreationHistoryItem[], asCarousel: boolean) => {
+      let patches: Array<Partial<VideoItem>>;
+      if (asCarousel) {
+        const first = assetPatchFor(assets[0]);
+        if (!first) return;
+        patches = [{ ...first, contentType: "photo", photoUrls: assets.map(creationPhotoRef) }];
+      } else {
+        patches = assets.map((a) => assetPatchFor(a)).filter((p): p is Partial<VideoItem> => p !== null);
+      }
+      if (patches.length === 0) return;
+      setItems((prev) => {
+        const kept = prev.filter(itemHasMedia);
+        const room = MAX_VIDEOS - kept.length;
+        const take = patches.slice(0, Math.max(0, room));
+        const emptyDraft = prev.find((i) => !itemHasMedia(i));
+        const created = take.map((patch, k) =>
+          k === 0 && emptyDraft ? { ...emptyDraft, ...patch } : { ...freshDraft(), ...patch },
+        );
+        const all = [...kept, ...created];
+        if (all.length < 2) return all;
+        const anchorDate = all[0]?.date ?? today;
+        // Like uploads: only the NEW posts get spaced slots; existing ones keep their time.
+        return all.map((it, idx) => (idx < kept.length ? it : { ...it, ...spacedSlot(anchorDate, idx) }));
+      });
+    },
+    [assetPatchFor, freshDraft, today],
+  );
+
+  // My Assets "Add as a post" / "Continue" (#513).
+  const handleAssetsChosen = useCallback(
+    (assets: CreationHistoryItem[]) => {
+      if (assets.length === 1) {
+        addAssetsAsPosts(assets, false);
+        return;
+      }
+      setPendingChoice({ source: "assets", assets });
+    },
+    [addAssetsAsPosts],
+  );
+
   const handleAssetSelected = useCallback(
     // `replaceItemId`: put the asset on that post instead of the default
     // "fill an empty card, else add a new post" — the single-post card passes
     // it so picking again (e.g. after "Change") replaces, never silently adds
     // a second post.
     (source: SchedulableSource, replaceItemId?: string) => {
-      const isPhoto = typeof source !== "string" && source.mediaType === "image";
-      const mediaUrl = typeof source === "string" ? source : source.mediaUrl;
-      const storagePath =
-        typeof source === "string"
-          ? isStorageRelativePath(source)
-            ? source
-            : storagePathFromStorageUrl(source)
-          : source.storagePath?.trim() || null;
-      // Scheduling publishes MP4/MOV/AVI only; Editor WebM exports must be re-exported as MP4.
-      if (!isPhoto && /\.webm$/i.test((storagePath ?? mediaUrl).split("?")[0])) {
-        setToast({ type: "error", message: "WebM videos can't be scheduled yet. Export it as MP4 to schedule." });
-        return;
-      }
-      const photoRef = isPhoto ? storagePath ?? mediaUrl : null;
-      const assetPatch: Partial<VideoItem> = {
-        videoUrl: isPhoto ? null : mediaUrl,
-        storagePath: isPhoto ? null : storagePath,
-        photoUrls: photoRef ? [photoRef] : [],
-        contentType: isPhoto ? "photo" : "video",
-        uploadStatus: "done",
-        uploadError: null,
-        file: null,
-        duration: null,
-        aspect: null,
-        format: "short",
-        formatTouched: false,
-        coverTimestampMs: null,
-        coverImagePath: null,
-        coverImagePreviewUrl: null,
-        scheduleStatus: "idle",
-        scheduleError: null,
-        // Photo posts are TikTok-only — defensively override even if the
-        // reused/new card would otherwise default or already hold YouTube.
-        ...(isPhoto ? { platforms: ["tiktok"] as Array<"youtube" | "tiktok"> } : {}),
-      };
+      const assetPatch = assetPatchFor(source);
+      if (!assetPatch) return;
 
       if (replaceItemId && items.some((i) => i.id === replaceItemId)) {
         updateItem(replaceItemId, assetPatch);
@@ -4523,7 +4657,7 @@ export default function SchedulerDashboardPage() {
       }
       setItems((prev) => [...prev, newItem]);
     },
-    [freshDraft, items, today, updateItem],
+    [assetPatchFor, freshDraft, items, today, updateItem],
   );
 
   // Deep-link hand-off: Reels Creator → "Schedule this post" (a video) and Photo
@@ -4880,6 +5014,7 @@ export default function SchedulerDashboardPage() {
                 onRemove={handleItem0Remove}
                 onMetaChange={handleItem0Meta}
                 onAssetSelected={(item) => handleAssetSelected(item, item0Id)}
+                onAssetsChosen={handleAssetsChosen}
                 format={item0.format}
                 contentType={item0.contentType}
                 photoUrls={item0.photoUrls}
@@ -4971,6 +5106,7 @@ export default function SchedulerDashboardPage() {
               onRemove={noop}
               onMetaChange={noop}
               onAssetSelected={handleAssetSelected}
+              onAssetsChosen={handleAssetsChosen}
               format="short"
             />
 
@@ -5136,6 +5272,29 @@ export default function SchedulerDashboardPage() {
             onCancel={handleCancel}
           />
         </div>
+        {pendingChoice && (
+          <PostChoiceDialog
+            kinds={
+              pendingChoice.source === "files"
+                ? pendingChoice.files.map((f) => f.contentType)
+                : pendingChoice.assets.map((a) => (a.mediaType === "image" ? "photo" : "video"))
+            }
+            slotsLeft={MAX_VIDEOS - items.filter(itemHasMedia).length}
+            onCancel={() => setPendingChoice(null)}
+            onSeparate={() => {
+              const choice = pendingChoice;
+              setPendingChoice(null);
+              if (choice.source === "files") void commitDroppedFiles(choice.files, false);
+              else addAssetsAsPosts(choice.assets, false);
+            }}
+            onCarousel={() => {
+              const choice = pendingChoice;
+              setPendingChoice(null);
+              if (choice.source === "files") void commitDroppedFiles(choice.files, true);
+              else addAssetsAsPosts(choice.assets, true);
+            }}
+          />
+        )}
       </PageContainer>
 
       {toast && <Toast toast={toast} onDismiss={() => setToast(null)} />}
