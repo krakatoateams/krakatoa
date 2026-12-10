@@ -15,14 +15,23 @@ export interface CoverChoice {
   /** Picked frame in ms, or null when none was picked. */
   frameMs: number | null;
   hasImage: boolean;
+  /**
+   * TikTok privacy is "Only me". TikTok then keeps the first frame whatever
+   * cover is sent (undocumented, confirmed live 2026-12-04, #511): the same
+   * request applies the cover on an "Everyone" post.
+   */
+  tiktokSelfOnly?: boolean;
 }
 
 export type CoverSelection = "auto" | "frame" | "image";
 
 export type PlatformCoverSource =
   | { kind: "image" }
-  /** auto = no frame was picked, so the platform chooses (shown as the first frame). */
-  | { kind: "frame"; ms: number; auto: boolean };
+  /**
+   * auto = no frame was picked, so the platform chooses (shown as the first frame).
+   * selfOnly = TikTok "Only me": the first frame regardless of the choice.
+   */
+  | { kind: "frame"; ms: number; auto: boolean; selfOnly?: boolean };
 
 export function coverSelection(choice: CoverChoice): CoverSelection {
   if (choice.hasImage) return "image";
@@ -30,6 +39,7 @@ export function coverSelection(choice: CoverChoice): CoverSelection {
 }
 
 export function platformCoverSource(platform: CoverPlatform, choice: CoverChoice): PlatformCoverSource {
+  if (platform === "tiktok" && choice.tiktokSelfOnly) return { kind: "frame", ms: 0, auto: true, selfOnly: true };
   if (platform !== "tiktok" && choice.hasImage) return { kind: "image" };
   return { kind: "frame", ms: choice.frameMs ?? 0, auto: choice.frameMs === null };
 }
@@ -87,6 +97,14 @@ export function coverPreviewSelfCheck(): void {
   assert(platformCoverSource("youtube", withImage).kind === "image", "YouTube uses the image");
   const ttAuto = platformCoverSource("tiktok", { frameMs: null, hasImage: true });
   assert(ttAuto.kind === "frame" && ttAuto.auto && ttAuto.ms === 0, "image without a frame leaves TikTok on auto");
+
+  const selfOnly = platformCoverSource("tiktok", { frameMs: 7250, hasImage: false, tiktokSelfOnly: true });
+  assert(selfOnly.kind === "frame" && selfOnly.ms === 0 && selfOnly.selfOnly === true, "TikTok Only me shows the first frame");
+  assert(
+    platformCoverSource("youtube", { frameMs: 7250, hasImage: false, tiktokSelfOnly: true }).kind === "frame" &&
+      (platformCoverSource("youtube", { frameMs: 7250, hasImage: false, tiktokSelfOnly: true }) as { ms: number }).ms === 7250,
+    "TikTok privacy never affects other platforms",
+  );
 
   assert(platformPreviewShape("tiktok", "short").h === 4, "TikTok grid is 3:4");
   assert(platformPreviewShape("youtube", "short").h === 16, "Shorts are 9:16");
