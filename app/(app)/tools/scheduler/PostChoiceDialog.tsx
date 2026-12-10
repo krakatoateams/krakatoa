@@ -86,11 +86,11 @@ export function PostChoiceDialog({
           >
             <LayoutGrid className="h-5 w-5 text-text-secondary" aria-hidden />
             <span className="text-sm font-semibold text-N900">{count} separate posts</span>
-            <span className="text-xs leading-relaxed text-text-secondary">
+            <span className="text-xs normal-case leading-relaxed text-text-secondary">
               Each one becomes its own post, spread over its own time slot.
             </span>
             {opts.separate.disabledReason && (
-              <span className="text-xs text-warning">{opts.separate.disabledReason}</span>
+              <span className="text-xs normal-case text-warning">{opts.separate.disabledReason}</span>
             )}
           </button>
           <button
@@ -101,11 +101,11 @@ export function PostChoiceDialog({
           >
             <Images className="h-5 w-5 text-text-secondary" aria-hidden />
             <span className="text-sm font-semibold text-N900">1 carousel</span>
-            <span className="text-xs leading-relaxed text-text-secondary">
+            <span className="text-xs normal-case leading-relaxed text-text-secondary">
               All photos in one swipeable post, in the order you picked them.
             </span>
             {opts.carousel.disabledReason && (
-              <span className="text-xs text-warning">{opts.carousel.disabledReason}</span>
+              <span className="text-xs normal-case text-warning">{opts.carousel.disabledReason}</span>
             )}
           </button>
         </div>

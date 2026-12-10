@@ -1316,13 +1316,10 @@ function UploadCard({
         <p className="mt-3 text-center text-xs text-text-disabled">
           Up to 5 items · Video: MP4, MOV, AVI (≤ 50MB, Shorts ≤ 3 min) · Photo: JPEG, PNG, WebP (≤ 10MB)
         </p>
-        {/* Reversed from the original tiktok-photo-post design: dropping 2+
-            photos together now merges them into one carousel post, not N
-            separate single-photo cards — see handleFilesAdded's makeCarousel
-            branch. A single photo still stages normally; grow it afterward
-            via "pick more from history" on that card. */}
+        {/* 2+ files open PostChoiceDialog (#513): the creator chooses separate
+            posts or one carousel; nothing is decided automatically. */}
         <p className="mt-1 text-center text-xs text-text-disabled">
-          Dropping multiple photos combines them into one carousel post — add more later with &ldquo;pick more from history&rdquo; on that card.
+          Dropping several files asks whether to post them separately or as one carousel.
         </p>
       </div>
     </Card>
