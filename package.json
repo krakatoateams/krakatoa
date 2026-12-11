@@ -85,6 +85,7 @@
     "test:tiktok-share-url-backfill": "tsx lib/tiktok-share-url-backfill-pure.ts",
     "test:youtube-thumbnail": "tsx lib/youtube-thumbnail-pure.ts",
     "test:cover-preview": "tsx lib/cover-preview-pure.ts",
+    "test:post-composition": "tsx lib/post-composition-pure.ts",
     "test:youtube-oauth": "tsx lib/youtube-oauth-pure.ts",
     "test:youtube-publish": "tsx lib/youtube-publish-pure.ts",
     "test:instagram-oauth": "tsx lib/instagram-oauth-pure.ts",
