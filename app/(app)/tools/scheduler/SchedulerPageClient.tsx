@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useRef, useCallback, useEffect, Suspense } from "react";
+import { createPortal } from "react-dom";
 import Link from "next/link";
 import { useSearchParams, useRouter } from "next/navigation";
 import { useCurrentUser } from "@/lib/auth-context";
@@ -36,6 +37,8 @@ import {
 } from "@/lib/schedule-preferences-pure";
 import { CoverPicker, type CoverImage } from "./CoverPicker";
 import { PostChoiceDialog } from "./PostChoiceDialog";
+import { PostsRow, type PostChip } from "./PostsRow";
+import { MAX_CAROUSEL_PHOTOS, splitDisabledReason } from "@/lib/post-composition-pure";
 import {
   Upload,
   Zap,
@@ -589,6 +592,8 @@ interface UploadCardProps {
   // optional/undefined for the same reason as onPhotoUrlsChange above
   // (bulk mode's own "add more videos" UploadCard never sets it).
   onSplitCarousel?: () => void;
+  /** Why Split can't run (would exceed 5 posts); null = allowed (#513). */
+  splitBlockedReason?: string | null;
   // Cover frame (#505). Optional: bulk mode's "add more videos" card has no
   // single video to pick a cover for, so it leaves these unset.
   coverTimestampMs?: number | null;
@@ -617,6 +622,7 @@ function UploadCard({
   photoUrls = [],
   onPhotoUrlsChange,
   onSplitCarousel,
+  splitBlockedReason = null,
   coverTimestampMs = null,
   onCoverChange,
   coverImage = null,
@@ -866,13 +872,17 @@ function UploadCard({
                     since it's a real reversal of what just happened, not a
                     minor setting. */}
                 {photoUrls.length > 1 && onSplitCarousel && (
-                  <button
-                    type="button"
-                    onClick={onSplitCarousel}
-                    className="shrink-0 text-xs font-medium text-text-secondary underline decoration-dotted transition-colors hover:text-text-primary"
-                  >
-                    Split into separate posts
-                  </button>
+                  <span className="flex shrink-0 flex-col items-end gap-0.5">
+                    <button
+                      type="button"
+                      onClick={onSplitCarousel}
+                      disabled={!!splitBlockedReason}
+                      className="text-xs font-medium text-text-secondary underline decoration-dotted transition-colors hover:text-text-primary disabled:cursor-not-allowed disabled:no-underline disabled:opacity-50"
+                    >
+                      Split into {photoUrls.length} separate posts
+                    </button>
+                    {splitBlockedReason && <span className="text-[11px] text-warning">{splitBlockedReason}</span>}
+                  </span>
                 )}
               </div>
               <div className="grid grid-cols-4 gap-2 sm:grid-cols-6">
@@ -3294,6 +3304,57 @@ function CaptionControls({
 
 // ─── Bulk Video Card ──────────────────────────────────────────────────────────
 
+/**
+ * "+ Add post" / "Change" picker (#513): the upload card (device or My Assets)
+ * in a pop-up, so adding and replacing are explicit actions, never a side
+ * effect of picking.
+ */
+function MediaPickerDialog({
+  title,
+  onClose,
+  children,
+}: {
+  title: string;
+  onClose: () => void;
+  children: React.ReactNode;
+}) {
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") closeRef.current();
+    };
+    window.addEventListener("keydown", onKey);
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.body.style.overflow = prev;
+    };
+  }, []);
+  if (typeof document === "undefined") return null;
+  return createPortal(
+    <div role="dialog" aria-modal="true" aria-label={title} className="fixed inset-0 z-[90] flex items-end justify-center sm:items-center sm:p-4">
+      <div aria-hidden onClick={onClose} className="absolute inset-0 bg-N0/70 backdrop-blur-sm" />
+      <div className="relative z-10 max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-t-2xl bg-N50 sm:rounded-2xl">
+        <div className="sticky top-0 z-10 flex items-center justify-between gap-3 border-b border-white/10 bg-N50 px-5 py-3">
+          <h2 className="text-sm font-semibold text-N900">{title}</h2>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close"
+            className="cursor-pointer rounded-lg p-1.5 text-text-secondary hover:bg-white/10 hover:text-N900"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+        {children}
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
 interface BulkVideoCardProps {
   item: VideoItem;
   index: number;
@@ -3308,6 +3369,10 @@ interface BulkVideoCardProps {
   // regardless of how many other items already exist), so this needs the
   // same escape hatch. Caller supplies item.id already bound.
   onSplitCarousel: () => void;
+  /** Why Split can't run (would exceed 5 posts); null = allowed (#513). */
+  splitBlockedReason: string | null;
+  /** Opens the picker to replace this post's media (#513). */
+  onChangeMedia: () => void;
   // True once "Schedule All" has been clicked with this card still unready —
   // gates whether this card's own missing fields render as visible errors.
   // Set for ALL unready cards at once (a grilled decision — see CONTEXT.md),
@@ -3326,6 +3391,8 @@ function BulkVideoCard({
   tiktokConnected,
   tiktokCreatorInfo,
   onSplitCarousel,
+  splitBlockedReason,
+  onChangeMedia,
   showErrors,
   platformAvailability,
 }: BulkVideoCardProps) {
@@ -3607,7 +3674,18 @@ function BulkVideoCard({
                 (below) is where video-vs-photo detail actually lives, so it
                 isn't duplicated/contradicted here (see openspec/changes/
                 tiktok-photo-post). */}
-            <h2 className="text-sm font-semibold text-N900">Post {index + 1}</h2>
+            <div className="flex items-center gap-2">
+              <h2 className="text-sm font-semibold text-N900">Post {index + 1}</h2>
+              {item.scheduleStatus !== "scheduled" && item.scheduleStatus !== "scheduling" && (
+                <button
+                  type="button"
+                  onClick={onChangeMedia}
+                  className="cursor-pointer rounded-radius-xl border border-white/10 bg-white/10 px-2.5 py-0.5 text-[11px] font-medium text-text-secondary transition-colors hover:border-white/20 hover:text-N900"
+                >
+                  Change
+                </button>
+              )}
+            </div>
             <div className="flex items-center gap-2">
               {item.scheduleStatus === "scheduling" ? (
                 <span className="flex items-center gap-1 text-xs text-text-secondary">
@@ -3718,13 +3796,17 @@ function BulkVideoCard({
                   {photoCountLabel(item.photoUrls.length + (item.file ? 1 : 0))}
                 </p>
                 {item.photoUrls.length > 1 && (
-                  <button
-                    type="button"
-                    onClick={onSplitCarousel}
-                    className="shrink-0 text-xs font-medium text-text-secondary underline decoration-dotted transition-colors hover:text-text-primary"
-                  >
-                    Split into separate posts
-                  </button>
+                  <span className="flex shrink-0 flex-col items-end gap-0.5">
+                    <button
+                      type="button"
+                      onClick={onSplitCarousel}
+                      disabled={!!splitBlockedReason}
+                      className="text-xs font-medium text-text-secondary underline decoration-dotted transition-colors hover:text-text-primary disabled:cursor-not-allowed disabled:no-underline disabled:opacity-50"
+                    >
+                      Split into {item.photoUrls.length} separate posts
+                    </button>
+                    {splitBlockedReason && <span className="text-[11px] text-warning">{splitBlockedReason}</span>}
+                  </span>
                 )}
               </div>
               {item.photoUrls.length === 0 && !item.file && (
@@ -4011,6 +4093,8 @@ export default function SchedulerDashboardPage() {
   }, [today]);
   const [toast, setToast] = useState<ToastState | null>(null);
   const [pendingChoice, setPendingChoice] = useState<PendingChoice | null>(null);
+  // "+ Add post" or "Change" picker (#513).
+  const [picker, setPicker] = useState<null | { mode: "add" } | { mode: "replace"; itemId: string }>(null);
   // Task 5.1: posts state
   const [posts, setPosts] = useState<Post[]>([]);
   const [postsLoading, setPostsLoading] = useState(false);
@@ -4018,6 +4102,17 @@ export default function SchedulerDashboardPage() {
   const single = items.length <= 1;
   const item0 = items[0];
   const item0Id = item0.id;
+
+  const postChips: PostChip[] = items.filter(itemHasMedia).map((i) => ({
+    id: i.id,
+    kind: i.contentType === "photo" ? (i.photoUrls.length > 1 ? "carousel" : "photo") : "video",
+    photoCount: i.photoUrls.length,
+  }));
+  const openPost = (id: string) => {
+    const el = document.getElementById(single ? "upload-media-card" : `bulk-card-${id}`);
+    const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    el?.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "start" });
+  };
 
   const updateItem = useCallback((id: string, patch: Partial<VideoItem>) => {
     setItems((prev) => prev.map((i) => (i.id === id ? { ...i, ...patch } : i)));
@@ -4150,6 +4245,14 @@ export default function SchedulerDashboardPage() {
   // sibling bulk items are preserved, not dropped.
   const handleSplitCarousel = useCallback(
     (itemId: string) => {
+      // Never past the 5-post limit (#513); the button is disabled with this
+      // reason too, this is the backstop.
+      const carousel = items.find((it) => it.id === itemId);
+      const blocked = carousel ? splitDisabledReason(carousel.photoUrls.length, items.filter(itemHasMedia).length) : null;
+      if (blocked) {
+        setToast({ type: "error", message: blocked });
+        return;
+      }
       setItems((prev) => {
         const idx = prev.findIndex((it) => it.id === itemId);
         if (idx === -1) return prev;
@@ -4171,7 +4274,7 @@ export default function SchedulerDashboardPage() {
         return [...prev.slice(0, idx), ...split, ...prev.slice(idx + 1)];
       });
     },
-    [today],
+    [items, today],
   );
   const noop = useCallback(() => {}, []);
 
@@ -4401,9 +4504,17 @@ export default function SchedulerDashboardPage() {
         setToast({ type: "error", message: `Max ${MAX_VIDEOS} items reached.` });
         return;
       }
-      const accepted = valid.slice(0, slots);
-      if (valid.length > slots) {
-        setToast({ type: "error", message: `Max ${MAX_VIDEOS} items — extra files were skipped.` });
+      // A carousel is ONE post however many photos it holds (up to 35), so only
+      // separate posts are limited by the free post slots (#513).
+      const limit = asCarousel ? MAX_CAROUSEL_PHOTOS : slots;
+      const accepted = valid.slice(0, limit);
+      if (valid.length > limit) {
+        setToast({
+          type: "error",
+          message: asCarousel
+            ? `A carousel holds up to ${MAX_CAROUSEL_PHOTOS} photos — extra files were skipped.`
+            : `Max ${MAX_VIDEOS} items — extra files were skipped.`,
+        });
       }
 
       // 2+ photos dropped in the same batch become ONE carousel post instead
@@ -4531,6 +4642,43 @@ export default function SchedulerDashboardPage() {
   // MAX_VIDEOS. mediaType drives the same contentType auto-detection as a raw
   // drop (openspec/changes/tiktok-photo-post Decision 6). A bare string is always
   // a video — photo hand-offs pass an object so `mediaType` can say so.
+  // "Change" with a file from the device (#513): replaces that post's media.
+  const replaceWithFile = useCallback(
+    (itemId: string, file: File | undefined) => {
+      if (!file) return;
+      const isVideo = ACCEPTED_VIDEO_TYPES.includes(file.type);
+      const isImage = ACCEPTED_IMAGE_TYPES.includes(file.type);
+      if (!isVideo && !isImage) {
+        setToast({ type: "error", message: `"${file.name}" skipped — unsupported file type.` });
+        return;
+      }
+      if ((isVideo && file.size > MAX_FILE_BYTES) || (isImage && file.size > MAX_IMAGE_BYTES)) {
+        setToast({ type: "error", message: `"${file.name}" skipped — over ${isVideo ? "50MB" : "10MB"}.` });
+        return;
+      }
+      updateItem(itemId, {
+        file,
+        uploadStatus: "idle",
+        uploadError: null,
+        contentType: isVideo ? "video" : "photo",
+        videoUrl: null,
+        storagePath: null,
+        photoUrls: [],
+        duration: null,
+        aspect: null,
+        format: "short",
+        formatTouched: false,
+        coverTimestampMs: null,
+        coverImagePath: null,
+        coverImagePreviewUrl: null,
+        scheduleStatus: "idle",
+        scheduleError: null,
+        ...(isImage ? { platforms: ["tiktok"] as VideoItem["platforms"] } : {}),
+      });
+    },
+    [updateItem],
+  );
+
   // The VideoItem fields an asset sets on a post, or null (WebM, with a toast).
   const assetPatchFor = useCallback((source: SchedulableSource): Partial<VideoItem> | null => {
     const isPhoto = typeof source !== "string" && source.mediaType === "image";
@@ -4998,6 +5146,12 @@ export default function SchedulerDashboardPage() {
       <PageContainer>
         <PageHeader title="Create & Schedule" />
 
+        {postChips.length > 0 && (
+          <div className="mb-6">
+            <PostsRow chips={postChips} onOpen={openPost} onAdd={() => setPicker({ mode: "add" })} />
+          </div>
+        )}
+
         {single ? (
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-[1fr_380px]">
             <div className="space-y-6">
@@ -5017,6 +5171,7 @@ export default function SchedulerDashboardPage() {
                 photoUrls={item0.photoUrls}
                 onPhotoUrlsChange={handleItem0PhotoUrls}
                 onSplitCarousel={() => handleSplitCarousel(item0Id)}
+                splitBlockedReason={splitDisabledReason(item0.photoUrls.length, postChips.length)}
                 coverTimestampMs={item0.coverTimestampMs}
                 onCoverChange={(ms) => updateItem(item0Id, { coverTimestampMs: ms })}
                 coverImage={
@@ -5093,19 +5248,8 @@ export default function SchedulerDashboardPage() {
           </div>
         ) : (
           <div className="space-y-6">
-            <UploadCard
-              file={null}
-              videoUrl={null}
-              storagePath={null}
-              uploadStatus="idle"
-              uploadError={null}
-              onFilesAdded={handleFilesAdded}
-              onRemove={noop}
-              onMetaChange={noop}
-              onAssetSelected={handleAssetSelected}
-              onAssetsChosen={handleAssetsChosen}
-              format="short"
-            />
+            {/* No always-open "add more" card here any more: "+ Add post" in
+                the Posts row is the one way to add (#513). */}
 
             <div className="flex items-center gap-3">
               <span className="text-xs font-medium text-text-secondary">Caption</span>
@@ -5197,6 +5341,8 @@ export default function SchedulerDashboardPage() {
                   tiktokConnected={tiktokConnected}
                   tiktokCreatorInfo={tiktokCreatorInfo}
                   onSplitCarousel={() => handleSplitCarousel(it.id)}
+                  splitBlockedReason={splitDisabledReason(it.photoUrls.length, postChips.length)}
+                  onChangeMedia={() => setPicker({ mode: "replace", itemId: it.id })}
                   showErrors={bulkShowErrors}
                   platformAvailability={platformAvailability}
                 />
@@ -5269,6 +5415,58 @@ export default function SchedulerDashboardPage() {
             onCancel={handleCancel}
           />
         </div>
+        {picker && (
+          <MediaPickerDialog
+            title={picker.mode === "add" ? "Add post" : `Change media for Post ${items.findIndex((i) => i.id === picker.itemId) + 1}`}
+            onClose={() => setPicker(null)}
+          >
+            {picker.mode === "add" ? (
+              <UploadCard
+                file={null}
+                videoUrl={null}
+                storagePath={null}
+                uploadStatus="idle"
+                uploadError={null}
+                onFilesAdded={(files) => {
+                  setPicker(null);
+                  void handleFilesAdded(files);
+                }}
+                onRemove={noop}
+                onMetaChange={noop}
+                onAssetSelected={(item) => {
+                  setPicker(null);
+                  handleAssetSelected(item);
+                }}
+                onAssetsChosen={(chosen) => {
+                  setPicker(null);
+                  handleAssetsChosen(chosen);
+                }}
+                format="short"
+              />
+            ) : (
+              <UploadCard
+                file={null}
+                videoUrl={null}
+                storagePath={null}
+                uploadStatus="idle"
+                uploadError={null}
+                onFilesAdded={(files) => {
+                  const id = picker.itemId;
+                  setPicker(null);
+                  replaceWithFile(id, files[0]);
+                }}
+                onRemove={noop}
+                onMetaChange={noop}
+                onAssetSelected={(item) => {
+                  const id = picker.itemId;
+                  setPicker(null);
+                  handleAssetSelected(item, id);
+                }}
+                format="short"
+              />
+            )}
+          </MediaPickerDialog>
+        )}
         {pendingChoice && (
           <PostChoiceDialog
             kinds={
